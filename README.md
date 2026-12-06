@@ -154,6 +154,8 @@ local infoEspEnabled = false
 local infoEspObjects = {}
 local squareEspEnabled = false
 local squareObjects = {}
+local skeletonEspEnabled = false
+local skeletonData = {}
 local showFOVEnabled = false
 local wallCheckEnabled = true
 local excludedUserIds = {}
@@ -371,6 +373,7 @@ end
 local highlightButton = createToggleButton("Highlights", 2, espPage)
 local infoButton = createToggleButton("Names and Health", 46, espPage)
 local squareButton = createToggleButton("Square ESP", 90, espPage)
+local skeletonButton = createToggleButton("Skeleton ESP", 134, espPage)
 local aimButton = createToggleButton("Aim Assist", 2, aimPage)
 local targetPartButton = createToggleButton("Target Part", 46, aimPage)
 local showFOVButton = createToggleButton("Show FOV", 90, aimPage)
@@ -578,6 +581,7 @@ end
 updateToggleButton(highlightButton, "Highlights", espEnabled)
 updateToggleButton(infoButton, "Names and Health", infoEspEnabled)
 updateToggleButton(squareButton, "Square ESP", squareEspEnabled)
+updateToggleButton(skeletonButton, "Skeleton ESP", skeletonEspEnabled)
 
 local function removeHighlight(player)
 	local highlight = highlights[player]
@@ -649,6 +653,164 @@ local function updateSquareESP(player)
 	box.Parent = root
 	squareObjects[player] = box
 end
+
+-- ============================================================================
+-- SKELETON ESP (Drawing lines, R6/R15, distance-colored)
+-- ============================================================================
+local R15_BONES = {
+	{"Head", "UpperTorso"},
+	{"UpperTorso", "LowerTorso"},
+	{"UpperTorso", "LeftUpperArm"},
+	{"LeftUpperArm", "LeftLowerArm"},
+	{"LeftLowerArm", "LeftHand"},
+	{"UpperTorso", "RightUpperArm"},
+	{"RightUpperArm", "RightLowerArm"},
+	{"RightLowerArm", "RightHand"},
+	{"LowerTorso", "LeftUpperLeg"},
+	{"LeftUpperLeg", "LeftLowerLeg"},
+	{"LeftLowerLeg", "LeftFoot"},
+	{"LowerTorso", "RightUpperLeg"},
+	{"RightUpperLeg", "RightLowerLeg"},
+	{"RightLowerLeg", "RightFoot"},
+}
+local R6_BONES = {
+	{"Head", "Torso"},
+	{"Torso", "Left Arm"},
+	{"Torso", "Right Arm"},
+	{"Torso", "Left Leg"},
+	{"Torso", "Right Leg"},
+}
+
+local function skeletonDistColor(dist)
+	local t = math.clamp(dist / 300, 0, 1)
+	return Color3.fromRGB(
+		math.floor(255 * t),
+		math.floor(255 * (1 - math.abs(t - 0.5) * 2)),
+		60
+	)
+end
+
+local function createSkeleton(player)
+	if player == localPlayer then return end
+	if not shouldShowEspPlayer(player) then return end
+	if skeletonData[player] then return end
+
+	local data = { lines = {}, connections = {} }
+	skeletonData[player] = data
+
+	local function clearLines()
+		for _, line in ipairs(data.lines) do
+			if line and line.Remove then line:Remove() end
+		end
+		data.lines = {}
+	end
+
+	local function build()
+		clearLines()
+		local char = player.Character
+		if not char then return end
+		local hum = char:FindFirstChildOfClass("Humanoid")
+		if not hum then return end
+
+		local bones = (hum.RigType == Enum.HumanoidRigType.R15) and R15_BONES or R6_BONES
+		for _, pair in ipairs(bones) do
+			local a = char:FindFirstChild(pair[1])
+			local b = char:FindFirstChild(pair[2])
+			if a and b and a:IsA("BasePart") and b:IsA("BasePart") then
+				local line = Drawing.new("Line")
+				line.Thickness = 1
+				line.Transparency = 1
+				line.Color = theme.Accent
+				line.Visible = skeletonEspEnabled
+				table.insert(data.lines, line)
+			else
+				table.insert(data.lines, false)
+			end
+		end
+	end
+
+	data._build = build
+	build()
+
+	table.insert(data.connections, player.CharacterAdded:Connect(function()
+		task.wait(0.6)
+		build()
+	end))
+end
+
+local function removeSkeleton(player)
+	local data = skeletonData[player]
+	if not data then return end
+	for _, c in ipairs(data.connections) do
+		if c then c:Disconnect() end
+	end
+	for _, line in ipairs(data.lines) do
+		if line and line.Remove then line:Remove() end
+	end
+	skeletonData[player] = nil
+end
+
+local function updateSkeletons()
+	local cam = workspace.CurrentCamera
+	if not cam then return end
+	local myChar = localPlayer.Character
+	local myHrp = myChar and myChar:FindFirstChild("HumanoidRootPart")
+
+	for player, data in pairs(skeletonData) do
+		if not player.Parent or not player.Character then
+			removeSkeleton(player)
+			continue
+		end
+
+		local char = player.Character
+		local hum = char:FindFirstChildOfClass("Humanoid")
+		local hrp = char:FindFirstChild("HumanoidRootPart")
+
+		if not (hum and hrp) then
+			for _, line in ipairs(data.lines) do
+				if line then line.Visible = false end
+			end
+			continue
+		end
+
+		local bones = (hum.RigType == Enum.HumanoidRigType.R15) and R15_BONES or R6_BONES
+
+		if #data.lines ~= #bones then
+			if data._build then data._build() end
+			continue
+		end
+
+		local dist = myHrp and (myHrp.Position - hrp.Position).Magnitude or 0
+		local color = skeletonDistColor(dist)
+
+		for i, pair in ipairs(bones) do
+			local line = data.lines[i]
+			local a = char:FindFirstChild(pair[1])
+			local b = char:FindFirstChild(pair[2])
+
+			if line then
+				if skeletonEspEnabled and a and b and a:IsA("BasePart") and b:IsA("BasePart") then
+					local aScreen, aOn = cam:WorldToViewportPoint(a.Position)
+					local bScreen, bOn = cam:WorldToViewportPoint(b.Position)
+
+					if aOn or bOn then
+						line.From = Vector2.new(aScreen.X, aScreen.Y)
+						line.To = Vector2.new(bScreen.X, bScreen.Y)
+						line.Color = color
+						line.Visible = true
+					else
+						line.Visible = false
+					end
+				else
+					line.Visible = false
+				end
+			end
+		end
+	end
+end
+-- ============================================================================
+-- END SKELETON ESP
+-- ============================================================================
 
 local function removeInfoESP(player)
 	local data = infoEspObjects[player]
@@ -815,11 +977,13 @@ local function watchPlayer(player)
 				updateHighlight(target)
 				updateInfoESP(target)
 				updateSquareESP(target)
+				createSkeleton(target)
 			end
 		else
 			updateHighlight(player)
 			updateInfoESP(player)
 			updateSquareESP(player)
+			createSkeleton(player)
 		end
 	end)
 	player.CharacterAdded:Connect(function(character)
@@ -832,6 +996,7 @@ local function watchPlayer(player)
 		updateHighlight(player)
 		updateInfoESP(player)
 		updateSquareESP(player)
+		createSkeleton(player)
 		if player == localPlayer then
 			rememberMovementDefaults(humanoid)
 			applyMovementOnSpawn()
@@ -841,10 +1006,12 @@ local function watchPlayer(player)
 		removeHighlight(player)
 		removeInfoESP(player)
 		removeSquareESP(player)
+		removeSkeleton(player)
 	end)
 	updateHighlight(player)
 	updateInfoESP(player)
 	updateSquareESP(player)
+	createSkeleton(player)
 	if player == localPlayer then
 		local humanoid = getLocalHumanoid()
 		if humanoid then
@@ -865,6 +1032,7 @@ Players.PlayerRemoving:Connect(function(player)
 	removeHighlight(player)
 	removeInfoESP(player)
 	removeSquareESP(player)
+	removeSkeleton(player)
 	task.defer(refreshAimPlayerList)
 end)
 
@@ -889,6 +1057,20 @@ squareButton.Activated:Connect(function()
 	updateToggleButton(squareButton, "Square ESP", squareEspEnabled)
 	for _, player in ipairs(Players:GetPlayers()) do
 		updateSquareESP(player)
+	end
+end)
+
+skeletonButton.Activated:Connect(function()
+	skeletonEspEnabled = not skeletonEspEnabled
+	updateToggleButton(skeletonButton, "Skeleton ESP", skeletonEspEnabled)
+	if skeletonEspEnabled then
+		for _, player in ipairs(Players:GetPlayers()) do
+			createSkeleton(player)
+		end
+	else
+		for player in pairs(skeletonData) do
+			removeSkeleton(player)
+		end
 	end
 end)
 
@@ -1541,6 +1723,7 @@ triggerFOVDownKeyButton.Activated:Connect(function()
 end)
 
 local aimKeyInputConnection = UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	-- Trigger keybind capture: toggle trigger bot
 	if waitingForTriggerToggleKey and input.UserInputType == Enum.UserInputType.Keyboard then
 		if UserInputService:GetFocusedTextBox() then
 			return
@@ -1556,6 +1739,7 @@ local aimKeyInputConnection = UserInputService.InputBegan:Connect(function(input
 		return
 	end
 
+	-- Trigger keybind capture: FOV up
 	if waitingForTriggerFOVUpKey and input.UserInputType == Enum.UserInputType.Keyboard then
 		if UserInputService:GetFocusedTextBox() then
 			return
@@ -1571,6 +1755,7 @@ local aimKeyInputConnection = UserInputService.InputBegan:Connect(function(input
 		return
 	end
 
+	-- Trigger keybind capture: FOV down
 	if waitingForTriggerFOVDownKey and input.UserInputType == Enum.UserInputType.Keyboard then
 		if UserInputService:GetFocusedTextBox() then
 			return
@@ -1707,285 +1892,278 @@ end
 
 resetMovementButton.Activated:Connect(resetMovement)
 
--- Forward decls so the wrapped TELEPORT PAGE section can expose these
--- without adding locals to the top-level chunk.
-local stopTeleportFollow
-local refreshTeleportPlayerList
-
 -- ============================================================================
--- TELEPORT PAGE (wrapped in a do-block so its locals don't hit the 200 cap)
+-- TELEPORT PAGE
 -- ============================================================================
-do
-	local teleportFollowConnection
-	local teleportFollowTarget
-	local teleportHeight = 6
-	local teleportWallCheck = true
-	local teleportMaxDistance = 2000
+local teleportFollowConnection
+local teleportFollowTarget
+local teleportHeight = 6
+local teleportWallCheck = true
+local teleportMaxDistance = 2000
 
-	local function updateTeleportControls()
-		updateToggleButton(teleportStopButton, "Stop Following", teleportFollowConnection ~= nil)
-		updateToggleButton(teleportWallCheckButton, "Wall Check", teleportWallCheck)
+local function updateTeleportControls()
+	updateToggleButton(teleportStopButton, "Stop Following", teleportFollowConnection ~= nil)
+	updateToggleButton(teleportWallCheckButton, "Wall Check", teleportWallCheck)
+end
+
+local function getTeleportRoot()
+	local character = localPlayer.Character
+	return character and character:FindFirstChild("HumanoidRootPart"), character
+end
+
+local function isValidTeleportTarget(player)
+	if player == localPlayer or player.Parent ~= Players then
+		return false
 	end
-
-	local function getTeleportRoot()
-		local character = localPlayer.Character
-		return character and character:FindFirstChild("HumanoidRootPart"), character
+	if excludedUserIds[player.UserId] then
+		return false
 	end
-
-	local function isValidTeleportTarget(player)
-		if player == localPlayer or player.Parent ~= Players then
-			return false
-		end
-		if excludedUserIds[player.UserId] then
-			return false
-		end
-		local character = player.Character
-		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-		local root = character and character:FindFirstChild("HumanoidRootPart")
-		if not humanoid or humanoid.Health <= 0 or not root then
-			return false
-		end
-		return true, character, root
+	local character = player.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	if not humanoid or humanoid.Health <= 0 or not root then
+		return false
 	end
+	return true, character, root
+end
 
-	local function canSeeTeleportTarget(myRoot, targetRoot)
-		if not teleportWallCheck then
-			return true
-		end
-		local origin = myRoot.Position + Vector3.new(0, 1, 0)
-		local direction = targetRoot.Position - origin
-		local params = RaycastParams.new()
-		params.FilterType = Enum.RaycastFilterType.Exclude
-		params.FilterDescendantsInstances = { localPlayer.Character }
-		params.IgnoreWater = true
-		local hit = workspace:Raycast(origin, direction, params)
-		return hit == nil or hit.Instance:IsDescendantOf(targetRoot.Parent)
+local function canSeeTeleportTarget(myRoot, targetRoot)
+	if not teleportWallCheck then
+		return true
 	end
+	local origin = myRoot.Position + Vector3.new(0, 1, 0)
+	local direction = targetRoot.Position - origin
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { localPlayer.Character }
+	params.IgnoreWater = true
+	local hit = workspace:Raycast(origin, direction, params)
+	return hit == nil or hit.Instance:IsDescendantOf(targetRoot.Parent)
+end
 
-	stopTeleportFollow = function()
-		if teleportFollowConnection then
-			teleportFollowConnection:Disconnect()
-			teleportFollowConnection = nil
-		end
-		teleportFollowTarget = nil
-		local character = localPlayer.Character
-		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-		if humanoid then
-			humanoid.PlatformStand = false
-		end
-		updateTeleportControls()
+local function stopTeleportFollow()
+	if teleportFollowConnection then
+		teleportFollowConnection:Disconnect()
+		teleportFollowConnection = nil
 	end
-
-	local function startTeleportFollow(targetPlayer)
-		stopTeleportFollow()
-		if not targetPlayer then
-			return
-		end
-		local myRoot, myCharacter = getTeleportRoot()
-		if not myRoot then
-			return
-		end
-		local humanoid = myCharacter:FindFirstChildOfClass("Humanoid")
-		if not humanoid then
-			return
-		end
-
-		teleportFollowTarget = targetPlayer
-		humanoid.PlatformStand = true
-
-		teleportFollowConnection = RunService.Heartbeat:Connect(function()
-			if not teleportFollowTarget or teleportFollowTarget.Parent ~= Players then
-				stopTeleportFollow()
-				return
-			end
-			local myRootNow, myCharacterNow = getTeleportRoot()
-			if not myRootNow then
-				stopTeleportFollow()
-				return
-			end
-			local ok, _, targetRoot = isValidTeleportTarget(teleportFollowTarget)
-			if not ok or not targetRoot then
-				stopTeleportFollow()
-				return
-			end
-
-			local humanoidNow = myCharacterNow:FindFirstChildOfClass("Humanoid")
-			if not humanoidNow or humanoidNow.Health <= 0 then
-				stopTeleportFollow()
-				return
-			end
-
-			local distance = (myRootNow.Position - targetRoot.Position).Magnitude
-			if distance > teleportMaxDistance then
-				stopTeleportFollow()
-				return
-			end
-
-			if not canSeeTeleportTarget(myRootNow, targetRoot) then
-				return
-			end
-
-			myRootNow.CFrame = targetRoot.CFrame + Vector3.new(0, teleportHeight, 0)
-			myRootNow.AssemblyLinearVelocity = Vector3.zero
-		end)
-
-		updateTeleportControls()
+	teleportFollowTarget = nil
+	local character = localPlayer.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if humanoid then
+		humanoid.PlatformStand = false
 	end
-
-	local function teleportToPlayer(targetPlayer)
-		local myRoot = getTeleportRoot()
-		if not myRoot then
-			return
-		end
-		local ok, _, targetRoot = isValidTeleportTarget(targetPlayer)
-		if not ok or not targetRoot then
-			return
-		end
-		myRoot.CFrame = targetRoot.CFrame + Vector3.new(0, teleportHeight, 0)
-	end
-
-	local function nearestTeleportTarget()
-		local myRoot = getTeleportRoot()
-		if not myRoot then
-			return nil
-		end
-		local best, bestDist = nil, math.huge
-		for _, player in ipairs(Players:GetPlayers()) do
-			local ok, _, targetRoot = isValidTeleportTarget(player)
-			if ok and targetRoot then
-				local d = (myRoot.Position - targetRoot.Position).Magnitude
-				if d <= teleportMaxDistance and d < bestDist and canSeeTeleportTarget(myRoot, targetRoot) then
-					best = player
-					bestDist = d
-				end
-			end
-		end
-		return best
-	end
-
-	-- UI: target selection list
-	local teleportTargetLabel = Instance.new("TextLabel")
-	teleportTargetLabel.Size = UDim2.new(1, -20, 0, 16)
-	teleportTargetLabel.Position = UDim2.fromOffset(10, 2)
-	teleportTargetLabel.BackgroundTransparency = 1
-	teleportTargetLabel.Text = "TARGETS  /  CLICK TO TELEPORT"
-	teleportTargetLabel.TextColor3 = theme.Accent
-	teleportTargetLabel.Font = Enum.Font.GothamBold
-	teleportTargetLabel.TextSize = 10
-	teleportTargetLabel.TextXAlignment = Enum.TextXAlignment.Left
-	teleportTargetLabel.Parent = teleportPage
-
-	local teleportPlayerList = Instance.new("ScrollingFrame")
-	teleportPlayerList.Name = "TeleportPlayerList"
-	teleportPlayerList.Position = UDim2.fromOffset(10, 20)
-	teleportPlayerList.Size = UDim2.new(1, -20, 0, 120)
-	teleportPlayerList.BackgroundColor3 = theme.Surface
-	teleportPlayerList.BorderSizePixel = 0
-	teleportPlayerList.CanvasSize = UDim2.new(0, 0, 0, 0)
-	teleportPlayerList.AutomaticCanvasSize = Enum.AutomaticSize.Y
-	teleportPlayerList.ScrollBarThickness = 5
-	teleportPlayerList.ScrollBarImageColor3 = theme.Accent
-	teleportPlayerList.Parent = teleportPage
-
-	local teleportListCorner = Instance.new("UICorner")
-	teleportListCorner.CornerRadius = UDim.new(0, 6)
-	teleportListCorner.Parent = teleportPlayerList
-
-	local teleportListLayout = Instance.new("UIListLayout")
-	teleportListLayout.Padding = UDim.new(0, 4)
-	teleportListLayout.SortOrder = Enum.SortOrder.LayoutOrder
-	teleportListLayout.Parent = teleportPlayerList
-
-	local teleportListPadding = Instance.new("UIPadding")
-	teleportListPadding.PaddingTop = UDim.new(0, 4)
-	teleportListPadding.PaddingBottom = UDim.new(0, 4)
-	teleportListPadding.PaddingLeft = UDim.new(0, 4)
-	teleportListPadding.PaddingRight = UDim.new(0, 4)
-	teleportListPadding.Parent = teleportPlayerList
-
-	refreshTeleportPlayerList = function()
-		for _, child in ipairs(teleportPlayerList:GetChildren()) do
-			if child:IsA("TextButton") then
-				child:Destroy()
-			end
-		end
-		local players = Players:GetPlayers()
-		table.sort(players, function(a, b)
-			return string.lower(a.Name) < string.lower(b.Name)
-		end)
-		for index, player in ipairs(players) do
-			if player ~= localPlayer then
-				local listed = player
-				local row = Instance.new("TextButton")
-				row.Name = "TP_" .. tostring(listed.UserId)
-				row.LayoutOrder = index
-				row.Size = UDim2.new(1, -8, 0, 26)
-				row.BackgroundColor3 = theme.Panel
-				row.BorderSizePixel = 0
-				row.Text = listed.DisplayName .. "  (@" .. listed.Name .. ")"
-				row.TextColor3 = theme.Text
-				row.TextXAlignment = Enum.TextXAlignment.Left
-				row.Font = Enum.Font.GothamSemibold
-				row.TextSize = 11
-				row.Parent = teleportPlayerList
-				local c = Instance.new("UICorner")
-				c.CornerRadius = UDim.new(0, 5)
-				c.Parent = row
-				row.Activated:Connect(function()
-					teleportToPlayer(listed)
-				end)
-			end
-		end
-	end
-
-	-- Buttons
-	local teleportToNearestButton = createToggleButton("Teleport to Nearest", 148, teleportPage)
-	local teleportFollowButton = createToggleButton("Follow Nearest", 192, teleportPage)
-	local teleportStopButton = createToggleButton("Stop Following", 236, teleportPage)
-	local teleportWallCheckButton = createToggleButton("Wall Check", 280, teleportPage)
-
-	teleportToNearestButton.Activated:Connect(function()
-		local target = nearestTeleportTarget()
-		if target then
-			teleportToPlayer(target)
-		end
-	end)
-
-	teleportFollowButton.Activated:Connect(function()
-		if teleportFollowConnection then
-			stopTeleportFollow()
-		else
-			local target = nearestTeleportTarget()
-			if target then
-				startTeleportFollow(target)
-			end
-		end
-	end)
-
-	teleportStopButton.Activated:Connect(function()
-		stopTeleportFollow()
-	end)
-
-	teleportWallCheckButton.Activated:Connect(function()
-		teleportWallCheck = not teleportWallCheck
-		updateTeleportControls()
-	end)
-
-	refreshTeleportPlayerList()
 	updateTeleportControls()
 end
+
+local function startTeleportFollow(targetPlayer)
+	stopTeleportFollow()
+	if not targetPlayer then
+		return
+	end
+	local myRoot, myCharacter = getTeleportRoot()
+	if not myRoot then
+		return
+	end
+	local humanoid = myCharacter:FindFirstChildOfClass("Humanoid")
+	if not humanoid then
+		return
+	end
+
+	teleportFollowTarget = targetPlayer
+	humanoid.PlatformStand = true
+
+	teleportFollowConnection = RunService.Heartbeat:Connect(function()
+		if not teleportFollowTarget or teleportFollowTarget.Parent ~= Players then
+			stopTeleportFollow()
+			return
+		end
+		local myRootNow, myCharacterNow = getTeleportRoot()
+		if not myRootNow then
+			stopTeleportFollow()
+			return
+		end
+		local ok, _, targetRoot = isValidTeleportTarget(teleportFollowTarget)
+		if not ok or not targetRoot then
+			stopTeleportFollow()
+			return
+		end
+
+		local humanoidNow = myCharacterNow:FindFirstChildOfClass("Humanoid")
+		if not humanoidNow or humanoidNow.Health <= 0 then
+			stopTeleportFollow()
+			return
+		end
+
+		local distance = (myRootNow.Position - targetRoot.Position).Magnitude
+		if distance > teleportMaxDistance then
+			stopTeleportFollow()
+			return
+		end
+
+		if not canSeeTeleportTarget(myRootNow, targetRoot) then
+			return
+		end
+
+		myRootNow.CFrame = targetRoot.CFrame + Vector3.new(0, teleportHeight, 0)
+		myRootNow.AssemblyLinearVelocity = Vector3.zero
+	end)
+
+	updateTeleportControls()
+end
+
+local function teleportToPlayer(targetPlayer)
+	local myRoot = getTeleportRoot()
+	if not myRoot then
+		return
+	end
+	local ok, _, targetRoot = isValidTeleportTarget(targetPlayer)
+	if not ok or not targetRoot then
+		return
+	end
+	myRoot.CFrame = targetRoot.CFrame + Vector3.new(0, teleportHeight, 0)
+end
+
+local function nearestTeleportTarget()
+	local myRoot = getTeleportRoot()
+	if not myRoot then
+		return nil
+	end
+	local best, bestDist = nil, math.huge
+	for _, player in ipairs(Players:GetPlayers()) do
+		local ok, _, targetRoot = isValidTeleportTarget(player)
+		if ok and targetRoot then
+			local d = (myRoot.Position - targetRoot.Position).Magnitude
+			if d <= teleportMaxDistance and d < bestDist and canSeeTeleportTarget(myRoot, targetRoot) then
+				best = player
+				bestDist = d
+			end
+		end
+	end
+	return best
+end
+
+-- UI: target selection list
+local teleportTargetLabel = Instance.new("TextLabel")
+teleportTargetLabel.Size = UDim2.new(1, -20, 0, 16)
+teleportTargetLabel.Position = UDim2.fromOffset(10, 2)
+teleportTargetLabel.BackgroundTransparency = 1
+teleportTargetLabel.Text = "TARGETS  /  CLICK TO TELEPORT"
+teleportTargetLabel.TextColor3 = theme.Accent
+teleportTargetLabel.Font = Enum.Font.GothamBold
+teleportTargetLabel.TextSize = 10
+teleportTargetLabel.TextXAlignment = Enum.TextXAlignment.Left
+teleportTargetLabel.Parent = teleportPage
+
+local teleportPlayerList = Instance.new("ScrollingFrame")
+teleportPlayerList.Name = "TeleportPlayerList"
+teleportPlayerList.Position = UDim2.fromOffset(10, 20)
+teleportPlayerList.Size = UDim2.new(1, -20, 0, 120)
+teleportPlayerList.BackgroundColor3 = theme.Surface
+teleportPlayerList.BorderSizePixel = 0
+teleportPlayerList.CanvasSize = UDim2.new(0, 0, 0, 0)
+teleportPlayerList.AutomaticCanvasSize = Enum.AutomaticSize.Y
+teleportPlayerList.ScrollBarThickness = 5
+teleportPlayerList.ScrollBarImageColor3 = theme.Accent
+teleportPlayerList.Parent = teleportPage
+
+local teleportListCorner = Instance.new("UICorner")
+teleportListCorner.CornerRadius = UDim.new(0, 6)
+teleportListCorner.Parent = teleportPlayerList
+
+local teleportListLayout = Instance.new("UIListLayout")
+teleportListLayout.Padding = UDim.new(0, 4)
+teleportListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+teleportListLayout.Parent = teleportPlayerList
+
+local teleportListPadding = Instance.new("UIPadding")
+teleportListPadding.PaddingTop = UDim.new(0, 4)
+teleportListPadding.PaddingBottom = UDim.new(0, 4)
+teleportListPadding.PaddingLeft = UDim.new(0, 4)
+teleportListPadding.PaddingRight = UDim.new(0, 4)
+teleportListPadding.Parent = teleportPlayerList
+
+local function refreshTeleportPlayerList()
+	for _, child in ipairs(teleportPlayerList:GetChildren()) do
+		if child:IsA("TextButton") then
+			child:Destroy()
+		end
+	end
+	local players = Players:GetPlayers()
+	table.sort(players, function(a, b)
+		return string.lower(a.Name) < string.lower(b.Name)
+	end)
+	for index, player in ipairs(players) do
+		if player ~= localPlayer then
+			local listed = player
+			local row = Instance.new("TextButton")
+			row.Name = "TP_" .. tostring(listed.UserId)
+			row.LayoutOrder = index
+			row.Size = UDim2.new(1, -8, 0, 26)
+			row.BackgroundColor3 = theme.Panel
+			row.BorderSizePixel = 0
+			row.Text = listed.DisplayName .. "  (@" .. listed.Name .. ")"
+			row.TextColor3 = theme.Text
+			row.TextXAlignment = Enum.TextXAlignment.Left
+			row.Font = Enum.Font.GothamSemibold
+			row.TextSize = 11
+			row.Parent = teleportPlayerList
+			local c = Instance.new("UICorner")
+			c.CornerRadius = UDim.new(0, 5)
+			c.Parent = row
+			row.Activated:Connect(function()
+				teleportToPlayer(listed)
+			end)
+		end
+	end
+end
+
+-- Buttons
+local teleportToNearestButton = createToggleButton("Teleport to Nearest", 148, teleportPage)
+local teleportFollowButton = createToggleButton("Follow Nearest", 192, teleportPage)
+local teleportStopButton = createToggleButton("Stop Following", 236, teleportPage)
+local teleportWallCheckButton = createToggleButton("Wall Check", 280, teleportPage)
+teleportToNearestButton.Activated:Connect(function()
+	local target = nearestTeleportTarget()
+	if target then
+		teleportToPlayer(target)
+	end
+end)
+
+teleportFollowButton.Activated:Connect(function()
+	if teleportFollowConnection then
+		stopTeleportFollow()
+	else
+		local target = nearestTeleportTarget()
+		if target then
+			startTeleportFollow(target)
+		end
+	end
+end)
+
+teleportStopButton.Activated:Connect(function()
+	stopTeleportFollow()
+end)
+
+teleportWallCheckButton.Activated:Connect(function()
+	teleportWallCheck = not teleportWallCheck
+	updateTeleportControls()
+end)
+
+-- Wrap refreshAimPlayerList so TELE list refreshes alongside the AIM list
+local _refreshAimOriginal = refreshAimPlayerList
+refreshAimPlayerList = function()
+	_refreshAimOriginal()
+	refreshTeleportPlayerList()
+end
+
+refreshTeleportPlayerList()
+updateTeleportControls()
 -- ============================================================================
 -- END TELEPORT PAGE
 -- ============================================================================
 
--- Wrap refreshAimPlayerList so the TELE list refreshes alongside the AIM list
-do
-	local _refreshAimOriginal = refreshAimPlayerList
-	refreshAimPlayerList = function()
-		_refreshAimOriginal()
-		refreshTeleportPlayerList()
-	end
-end
+-- Skeleton render loop
+RunService.RenderStepped:Connect(updateSkeletons)
 
 screenGui.Destroying:Connect(function()
 	stopTeleportFollow()
@@ -2009,6 +2187,9 @@ screenGui.Destroying:Connect(function()
 	end
 	if jumpRequestConnection then
 		jumpRequestConnection:Disconnect()
+	end
+	for player in pairs(skeletonData) do
+		removeSkeleton(player)
 	end
 end)
 
